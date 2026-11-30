@@ -135,7 +135,49 @@ def _consolidate_segments(segments: list[dict]) -> list[dict]:
   return consolidated
 
 
-def _build_sheet(path: Path, parsed: dict, raw_summary: str, activity_segments: list[dict]) -> None:
+def _suggest_task_description(session_id: str, activity_segments: list[dict]) -> str | None:
+  """Asks the agent to turn today's activity timeline into one concise,
+  timesheet-ready task description, so the gap row starts pre-filled
+  instead of blank. Purely a suggestion: you still have the 6:00-6:20 PM
+  review window to edit or replace it - whatever text is actually sitting
+  in the cell at 6:20 PM is what daily_upload.py logs, so an unedited
+  wrong guess would go to the real timesheet. Returns None (falls back to
+  the old manual placeholder) if there's no activity data or the call fails."""
+  if not activity_segments:
+    return None
+
+  top_segments = sorted(activity_segments, key=lambda s: -s["duration_min"])[:15]
+  lines = [
+      f"- {seg['process']} ({seg['duration_min']:.0f} min): "
+      + " | ".join(seg["titles"][:2])
+      for seg in top_segments
+  ]
+  message = (
+      "Here is today's foreground-application activity timeline (app,"
+      " minutes spent, sample window titles):\n"
+      + "\n".join(lines)
+      + "\n\nWrite ONE short, plain-English task description (max ~15"
+      " words) summarizing the actual work done, suitable to paste into a"
+      " timesheet entry. Synthesize across the whole list - don't just"
+      " list app names. Reply with ONLY the description, nothing else."
+  )
+
+  ok, events, error = agent_client.run_message(session_id, message, log=_log, timeout=60)
+  if not ok:
+    _log(f"Could not get an AI task-description suggestion: {error}")
+    return None
+
+  suggestion = agent_client.extract_final_text(events).strip().strip('"')
+  return suggestion or None
+
+
+def _build_sheet(
+    path: Path,
+    parsed: dict,
+    raw_summary: str,
+    activity_segments: list[dict],
+    suggested_description: str | None,
+) -> None:
   wb = Workbook()
   ws = wb.active
   ws.title = "Today"
@@ -150,12 +192,20 @@ def _build_sheet(path: Path, parsed: dict, raw_summary: str, activity_segments: 
 
   gap = parsed["gap_hours"] or 0
   if gap > 0.15:
-    ws.append([
-        PLACEHOLDER_TEXT,
-        gap,
-        "Fill in - see the 'Activity Timeline' tab for what you were"
-        " actually doing, then describe it here. Will be logged at 6:20 PM.",
-    ])
+    if suggested_description:
+      ws.append([
+          suggested_description,
+          gap,
+          "AI-suggested from your Activity Timeline - edit if wrong, or"
+          " leave as-is to log this exact text at 6:20 PM.",
+      ])
+    else:
+      ws.append([
+          PLACEHOLDER_TEXT,
+          gap,
+          "Fill in - see the 'Activity Timeline' tab for what you were"
+          " actually doing, then describe it here. Will be logged at 6:20 PM.",
+      ])
   else:
     ws.append(["(no gap - fully accounted for)", 0, "Nothing to add"])
 
@@ -218,14 +268,21 @@ def main() -> None:
   activity_segments = _consolidate_segments(raw_segments)
   _log(f"Activity timeline: {len(raw_segments)} raw segments -> {len(activity_segments)} consolidated")
 
+  gap = parsed["gap_hours"] or 0
+  suggested_description = _suggest_task_description(session_id, activity_segments) if gap > 0.15 else None
+  if suggested_description:
+    _log(f"AI-suggested task description: {suggested_description}")
+
   sheet_path = REVIEW_DIR / f"{today}.xlsx"
-  _build_sheet(sheet_path, parsed, raw_summary, activity_segments)
+  _build_sheet(sheet_path, parsed, raw_summary, activity_segments, suggested_description)
   _log(f"Built audit sheet at {sheet_path}")
 
-  gap = parsed["gap_hours"] or 0
   timeline_note = " (see the Activity Timeline tab)" if activity_segments else ""
   if gap > 0.15:
-    body = f"{gap} hrs unaccounted today{timeline_note}. Check and fill in {sheet_path.name} by 6:20 PM."
+    if suggested_description:
+      body = f"AI suggested: \"{suggested_description}\" ({gap}h). Review/edit {sheet_path.name} by 6:20 PM."
+    else:
+      body = f"{gap} hrs unaccounted today{timeline_note}. Check and fill in {sheet_path.name} by 6:20 PM."
   else:
     body = f"Today's hours are fully accounted for. Review {sheet_path.name} before 6:20 PM anyway."
   _notify("Daily task review ready - check kar lo", body)

@@ -44,7 +44,21 @@ async def _get_page() -> Page:
   global _playwright, _context, _page
 
   if _page is not None and not _page.is_closed():
-    return _page
+    try:
+      await _page.evaluate("1")  # cheap no-op - confirms the browser process is actually alive
+      return _page
+    except Exception:
+      # is_closed() doesn't always catch a crashed/killed Chromium process
+      # (e.g. OOM-killed under RAM pressure) - without this, every call
+      # after a crash would keep throwing until someone manually restarted
+      # adk web. Fall through and relaunch a fresh context instead.
+      _page = None
+      if _context is not None:
+        try:
+          await _context.close()
+        except Exception:
+          pass
+        _context = None
 
   PROFILE_DIR.mkdir(parents=True, exist_ok=True)
 

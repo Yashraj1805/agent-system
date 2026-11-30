@@ -11,7 +11,10 @@ Six local agents, built on [google/adk-python](https://github.com/google/adk-pyt
 - **coding_agent** — helps finish website projects; you give it a project path per request.
 - **system_agent** — general laptop control: files anywhere, shell commands, launching apps,
   installing/uninstalling software, listing/killing processes. See **Safety model** below.
-- **supervisor/watchdog.py** — watches CPU/RAM and this system's own processes, alerts only (no auto-kill).
+- **supervisor/watchdog.py** — watches CPU/RAM and this system's own processes (alert-only, no auto-kill
+  for resource usage), **plus auto-restarts `adk web` itself** if it stops responding to HTTP for 3
+  consecutive health checks - every scheduled script depends on it being reachable, so a crashed/hung
+  adk web used to silently break the whole day until the next login.
 Shift hours are **10:00 AM-6:30 PM**.
 
 - **auto_clock_in.py** — runs at every Windows login/unlock, but only actually does anything inside a
@@ -39,7 +42,11 @@ Shift hours are **10:00 AM-6:30 PM**.
   and instead notifies you to log the remaining tasks. Only clocks out once hours are reconciled.
 - **daily_audit.py** (6:00 PM daily, via Task Scheduler) — reads today's clock-in time and logged
   hours, computes the gap, and writes a draft `Desktop\Timesheet Review\YYYY-MM-DD.xlsx` (right on
-  your Desktop, not buried in the project folder) for you to check/edit, plus a toast reminder.
+  your Desktop, not buried in the project folder) for you to check/edit, plus a toast reminder. If
+  there's a gap, it also asks Claude to turn today's Activity Timeline into a suggested one-line task
+  description and pre-fills it into the sheet (clearly labeled "AI-suggested" in the Action column) -
+  you still have until 6:20 PM to edit or replace it, but **whatever text is in that cell at 6:20 PM
+  is what gets logged to the real timesheet**, edited or not.
 - **daily_upload.py** (6:20 PM daily, via Task Scheduler) — reads that (possibly edited) sheet, logs
   every real task row to the timesheet, then submits the timesheet if the hours are fully reconciled.
 - **activity_tracker.py** — runs continuously, passively logging which application/window is in the
@@ -204,6 +211,10 @@ Thresholds are configurable in `.env` (`SUPERVISOR_CPU_THRESHOLD`, `SUPERVISOR_R
 
 ## Notes / current limitations
 
+- `agents/web_task_agent/tools.py`'s `_get_page()` **self-heals** if the browser process dies (crash,
+  OOM-kill under RAM pressure, etc.): it does a cheap liveness check before reusing the cached page,
+  and relaunches a fresh context on failure instead of throwing on every call until adk web itself is
+  restarted.
 - The Playwright/Chromium browser runs **headless by default** (`BROWSER_HEADLESS=true` in `.env`) -
   it only ever needed a visible window for the one-time manual login, and the saved session in
   `browser_profile/` covers every automated run after that. Running it headed every day was pure
