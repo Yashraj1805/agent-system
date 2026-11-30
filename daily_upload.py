@@ -58,6 +58,16 @@ def _notify(title: str, message: str) -> None:
     _log(f"Failed to show toast notification: {exc}")
 
 
+def _load_ai_suggestion(today: str) -> str | None:
+  """Returns the exact text daily_audit.py suggested for today's gap row
+  (if it suggested one), so a row can be flagged as the AI's unedited guess
+  vs. something you actually wrote or changed."""
+  path = PROJECT_ROOT / "logs" / f"ai_suggestion_{today}.txt"
+  if not path.exists():
+    return None
+  return path.read_text(encoding="utf-8").strip() or None
+
+
 def _read_task_rows(path: Path) -> list[tuple[str, float]]:
   wb = load_workbook(path)
   ws = wb["Today"] if "Today" in wb.sheetnames else wb.active
@@ -131,9 +141,20 @@ def main() -> None:
     _notify("Daily upload skipped", "No new tasks were filled in today's review sheet.")
     return
 
+  ai_suggestion = _load_ai_suggestion(today)
+
   results = []
+  unreviewed_count = 0
   for description, hours in rows:
-    _log(f"Logging: {description} ({hours}h)")
+    # Audit trail: was this row actually looked at, or is it the AI's raw
+    # guess going to the real timesheet completely unreviewed? Both used to
+    # log identically, which made "did anyone actually check this" invisible.
+    is_unreviewed_ai_guess = bool(ai_suggestion) and description.strip() == ai_suggestion.strip()
+    tag = "AI-UNREVIEWED" if is_unreviewed_ai_guess else "user-provided"
+    if is_unreviewed_ai_guess:
+      unreviewed_count += 1
+
+    _log(f"Logging [{tag}]: {description} ({hours}h)")
     result = _log_task(description, hours)
     _log(f"Result: {result}")
     results.append(f"{description} ({hours}h)")
@@ -142,6 +163,18 @@ def main() -> None:
       "Daily tasks logged",
       f"Logged {len(results)} task(s): " + "; ".join(results[:3]),
   )
+  if unreviewed_count:
+    _log(
+        f"{unreviewed_count} of {len(rows)} logged task(s) went in as the"
+        " AI's raw suggestion, unedited - no one actually reviewed the"
+        " description before it hit the real timesheet."
+    )
+    _notify(
+        "Heads up - AI guess went in unreviewed",
+        f"{unreviewed_count} task(s) today were logged exactly as Claude"
+        " guessed from your activity, with no edit. Worth a quick look on"
+        " the real site.",
+    )
 
   submit_result = _submit_timesheet()
   _log(f"Submit timesheet result: {submit_result}")

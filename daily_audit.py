@@ -272,9 +272,30 @@ def main() -> None:
   suggested_description = _suggest_task_description(session_id, activity_segments) if gap > 0.15 else None
   if suggested_description:
     _log(f"AI-suggested task description: {suggested_description}")
+    # Saved so daily_upload.py can tell, at 6:20 PM, whether whatever ended
+    # up in the cell is this exact unedited guess or something you wrote/
+    # changed - an audit trail of "was this actually reviewed" rather than
+    # logging either case identically.
+    (PROJECT_ROOT / "logs" / f"ai_suggestion_{today}.txt").write_text(
+        suggested_description, encoding="utf-8"
+    )
 
   sheet_path = REVIEW_DIR / f"{today}.xlsx"
-  _build_sheet(sheet_path, parsed, raw_summary, activity_segments, suggested_description)
+  try:
+    _build_sheet(sheet_path, parsed, raw_summary, activity_segments, suggested_description)
+  except PermissionError:
+    # Happens if sheet_path is still open in Excel - openpyxl can't
+    # overwrite a file Excel has locked. This used to crash the whole
+    # script with a raw traceback and build nothing; now it fails clearly
+    # and tells you exactly what to do, instead of silently leaving a
+    # stale (or today's not-yet-built) sheet with no explanation.
+    _log(f"Could not save {sheet_path} - it's likely still open in Excel.")
+    _notify(
+        "Daily audit couldn't save - file is open",
+        f"Close {sheet_path.name} in Excel, then re-run daily_audit.py (or"
+        " wait for tomorrow's run).",
+    )
+    return
   _log(f"Built audit sheet at {sheet_path}")
 
   timeline_note = " (see the Activity Timeline tab)" if activity_segments else ""
