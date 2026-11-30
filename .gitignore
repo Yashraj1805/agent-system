@@ -1,0 +1,11 @@
+.env
+browser_profile/
+logs/*.log
+logs/*.pid
+logs/*.txt
+activity_logs/
+agents/*/.adk/
+reports/
+__pycache__/
+*.pyc
+.venv/

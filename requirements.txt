@@ -1,0 +1,9 @@
+google-adk
+anthropic
+playwright
+python-dotenv
+psutil
+winotify
+requests
+openpyxl
+pywin32
